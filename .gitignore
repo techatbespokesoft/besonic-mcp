@@ -1,0 +1,10 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+coverage/
+*.log
+.DS_Store

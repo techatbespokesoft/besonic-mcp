@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "besonic": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "github:techatbespokesoft/besonic-mcp#v0.1.0"
+      ],
+      "env": {
+        "BESONIC_MCP_URL": "<your Besonic MCP endpoint>",
+        "BESONIC_API_KEY": "<your key>"
+      }
+    }
+  }
+}

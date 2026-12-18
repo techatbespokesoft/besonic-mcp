@@ -1,0 +1,93 @@
+# besonic-mcp
+
+Connect MCP-compatible desktop assistants and code editors (Codex, Cursor and others that read an
+`mcpServers` config) to Besonic, Bespoke's hosted marketing data service.
+
+This package is a thin client. It holds no tools and no data. It starts as a local stdio MCP server
+and forwards every JSON-RPC message to the hosted Besonic endpoint over MCP Streamable HTTP, with your
+API key. All logic, access control and data stay on the Besonic side.
+
+## Status
+
+The hosted Besonic MCP endpoint is not live yet. Until it is, the bridge starts normally and answers
+every request with a clear "not configured" error. There is no default endpoint in this package:
+you set `BESONIC_MCP_URL` to the address Bespoke gives you. See the [roadmap](#roadmap).
+
+## Install
+
+Requires Node.js 20 or later. No dependencies.
+
+```bash
+npx -y github:techatbespokesoft/besonic-mcp#v0.1.0 doctor
+```
+
+## Configure
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `BESONIC_MCP_URL` | yes | Your Besonic MCP endpoint. Must be `https`, or `http` on localhost. |
+| `BESONIC_API_KEY` | yes for hosted use | Sent as `Authorization: Bearer <key>`. |
+| `BESONIC_MCP_TIMEOUT_MS` | no | Per-request timeout, default 60000. |
+
+Print a ready-made config for your client:
+
+```bash
+npx -y github:techatbespokesoft/besonic-mcp#v0.1.0 config json    # generic mcpServers JSON
+npx -y github:techatbespokesoft/besonic-mcp#v0.1.0 config cursor  # Cursor: .cursor/mcp.json
+npx -y github:techatbespokesoft/besonic-mcp#v0.1.0 config codex   # Codex: ~/.codex/config.toml
+```
+
+The same snippets are in [examples/](examples/).
+
+### Desktop assistants and editors that read `mcpServers` JSON
+
+Add [examples/mcp-servers.json](examples/mcp-servers.json) to the client's MCP config file and fill in
+the two values.
+
+### Cursor
+
+Save [examples/cursor-mcp.json](examples/cursor-mcp.json) as `.cursor/mcp.json` in your project, or
+in your home directory for all projects.
+
+### Codex
+
+Append [examples/codex-config.toml](examples/codex-config.toml) to `~/.codex/config.toml`.
+
+## Check your setup
+
+```bash
+BESONIC_MCP_URL=https://<endpoint> BESONIC_API_KEY=<key> npx -y github:techatbespokesoft/besonic-mcp#v0.1.0 doctor
+```
+
+`doctor` validates the settings, sends an MCP `initialize` request and prints the server name.
+
+## How it works
+
+```
+client (stdio) -> besonic-mcp -> HTTPS POST (JSON-RPC) -> hosted Besonic MCP endpoint
+                              <- JSON or text/event-stream <-
+```
+
+- Keeps the `Mcp-Session-Id` returned by the endpoint and sends it on later requests.
+- Relays JSON and server-sent event responses message by message.
+- Turns HTTP failures and timeouts into JSON-RPC errors so the client shows a useful message.
+- Ends the session with `DELETE` when the client closes stdin.
+- Writes diagnostics to stderr only, never stdout.
+
+## Development
+
+```bash
+npm install
+npm run lint
+npm test
+```
+
+Tests include an end-to-end run of the CLI against a local mock endpoint.
+
+## Roadmap
+
+1. Hosted Besonic MCP endpoint goes live with per-user API keys.
+2. Read-only tools first: list workspaces, key metrics for a period, metric queries, top campaigns.
+3. One-line install entries for each supported client.
+4. Optional OAuth sign-in instead of API keys.
+5. Published npm package so `npx besonic-mcp` works without the GitHub path.
