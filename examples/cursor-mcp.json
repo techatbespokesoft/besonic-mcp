@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "github:techatbespokesoft/besonic-mcp#v1.2.0"
+        "github:techatbespokesoft/besonic-mcp#v1.3.0"
       ],
       "env": {
         "BESONIC_MCP_URL": "<your Besonic MCP endpoint>",

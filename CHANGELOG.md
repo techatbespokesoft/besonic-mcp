@@ -5,6 +5,8 @@ versioning.
 
 ## Unreleased
 
+## [1.3.0] - 2026-12-19
+
 ### Added
 
 - Retry with backoff when the endpoint answers `429` or `503`, for `initialize` and `*/list`
@@ -14,6 +16,11 @@ versioning.
   stream (`open` or `not offered` on `405`) and the round-trip time of `initialize`.
 - `doctor --json` prints the same report as JSON on stdout, exit code `1` on failure.
 - Integration test running `doctor --json` against the MCP reference server.
+
+### Changed
+
+- `doctor` lives in `src/doctor.js`, sends `notifications/initialized` before probing the stream,
+  and prints the endpoint and API key status on failure too.
 
 ## [1.2.0] - 2026-12-19
 

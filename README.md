@@ -18,7 +18,7 @@ you set `BESONIC_MCP_URL` to the address Bespoke gives you. See the [roadmap](#r
 Requires Node.js 20 or later. No dependencies.
 
 ```bash
-npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 doctor
+npx -y github:techatbespokesoft/besonic-mcp#v1.3.0 doctor
 ```
 
 ## Configure
@@ -32,9 +32,9 @@ npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 doctor
 Print a ready-made config for your client:
 
 ```bash
-npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 config json    # generic mcpServers JSON
-npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 config cursor  # Cursor: .cursor/mcp.json
-npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 config codex   # Codex: ~/.codex/config.toml
+npx -y github:techatbespokesoft/besonic-mcp#v1.3.0 config json    # generic mcpServers JSON
+npx -y github:techatbespokesoft/besonic-mcp#v1.3.0 config cursor  # Cursor: .cursor/mcp.json
+npx -y github:techatbespokesoft/besonic-mcp#v1.3.0 config codex   # Codex: ~/.codex/config.toml
 ```
 
 The same snippets are in [examples/](examples/).
@@ -56,7 +56,7 @@ Append [examples/codex-config.toml](examples/codex-config.toml) to `~/.codex/con
 ## Check your setup
 
 ```bash
-BESONIC_MCP_URL=https://<endpoint> BESONIC_API_KEY=<key> npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 doctor
+BESONIC_MCP_URL=https://<endpoint> BESONIC_API_KEY=<key> npx -y github:techatbespokesoft/besonic-mcp#v1.3.0 doctor
 ```
 
 `doctor` validates the settings, sends an MCP `initialize` request and prints:
@@ -70,7 +70,7 @@ Add `--json` for a machine-readable report on stdout, for scripts and CI. The ex
 when the endpoint answered `initialize` and `1` otherwise.
 
 ```bash
-npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 doctor --json
+npx -y github:techatbespokesoft/besonic-mcp#v1.3.0 doctor --json
 ```
 
 ```json
@@ -126,6 +126,7 @@ the GET stream. CI runs all of them with `npm test`.
 
 ## Roadmap
 
-1. Retry with backoff when the endpoint answers `429` or `503`.
-2. Publish to npm so `npx besonic-mcp` works without the GitHub path.
-3. Document the tools once the hosted endpoint is live.
+1. Publish to npm so `npx besonic-mcp` works without the GitHub path.
+2. Document the tools once the hosted endpoint is live.
+3. Send the protocol version the server answers with in `MCP-Protocol-Version`, instead of the
+   version the bridge asked for.

@@ -1,6 +1,6 @@
 [mcp_servers.besonic]
 command = "npx"
-args = ["-y", "github:techatbespokesoft/besonic-mcp#v1.2.0"]
+args = ["-y", "github:techatbespokesoft/besonic-mcp#v1.3.0"]
 
 [mcp_servers.besonic.env]
 BESONIC_MCP_URL = "<your Besonic MCP endpoint>"
