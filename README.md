@@ -70,8 +70,14 @@ client (stdio) -> besonic-mcp -> HTTPS POST (JSON-RPC) -> hosted Besonic MCP end
 
 - Keeps the `Mcp-Session-Id` returned by the endpoint and sends it on later requests.
 - Relays JSON and server-sent event responses message by message.
+- After the client sends `notifications/initialized`, opens the optional GET event stream (with the
+  `Mcp-Session-Id` header when the endpoint set one) and relays server notifications and requests to
+  stdout as JSON-RPC lines. Replies from the client go back as normal POSTs. A `405` means the
+  endpoint offers no such stream and is ignored silently. If the stream drops, the bridge reconnects
+  with `Last-Event-ID` so the endpoint can replay missed events, waiting 0.5 s and doubling up to 5 s
+  (or the endpoint's `retry` value), and gives up after 5 failed attempts in a row.
 - Turns HTTP failures and timeouts into JSON-RPC errors so the client shows a useful message.
-- Ends the session with `DELETE` when the client closes stdin.
+- Closes the GET stream and ends the session with `DELETE` when the client closes stdin.
 - Writes diagnostics to stderr only, never stdout.
 
 ## Development

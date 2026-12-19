@@ -19,3 +19,11 @@ test("end() flushes a trailing event", () => {
   p.push("data: last");
   assert.deepEqual(p.end(), [{ event: "message", data: "last" }]);
 });
+
+test("keeps id and retry, and returns priming events with empty data", () => {
+  const p = new SSEParser();
+  assert.deepEqual(p.push("id: 7\nretry: 250\ndata: x\n\nid: 8\n\n"), [
+    { event: "message", data: "x", id: "7", retry: 250 },
+    { event: "message", data: "", id: "8" },
+  ]);
+});

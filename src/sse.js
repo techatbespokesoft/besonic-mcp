@@ -4,7 +4,11 @@ export class SSEParser {
     this.buffer = "";
   }
 
-  /** Returns an array of { event, data } for every event completed by this chunk. */
+  /**
+   * Returns an array of { event, data } for every event completed by this chunk. An event also
+   * carries `id` and `retry` when the server set them. A block with only an id or retry field
+   * (a priming event) comes back with empty data.
+   */
   push(chunk) {
     this.buffer += chunk.replace(/\r\n?/g, "\n");
     const events = [];
@@ -28,6 +32,8 @@ export class SSEParser {
 
 function parseBlock(block) {
   let event = "message";
+  let id;
+  let retry;
   const data = [];
   for (const line of block.split("\n")) {
     if (!line || line.startsWith(":")) continue;
@@ -36,6 +42,12 @@ function parseBlock(block) {
     const value = i < 0 ? "" : line.slice(i + 1).replace(/^ /, "");
     if (field === "event") event = value;
     else if (field === "data") data.push(value);
+    else if (field === "id" && !value.includes("\0")) id = value;
+    else if (field === "retry" && /^\d+$/.test(value)) retry = Number(value);
   }
-  return data.length ? { event, data: data.join("\n") } : null;
+  if (!data.length && id === undefined && retry === undefined) return null;
+  const ev = { event, data: data.join("\n") };
+  if (id !== undefined) ev.id = id;
+  if (retry !== undefined) ev.retry = retry;
+  return ev;
 }

@@ -45,8 +45,50 @@ test("relays every message from an SSE response", async () => {
 test("notifications accepted with 202 produce no output", async () => {
   const out = [];
   const b = new Bridge({ config, send: (m) => out.push(m), fetch: fakeFetch(() => new Response(null, { status: 202 })) });
-  await b.handleLine('{"jsonrpc":"2.0","method":"notifications/initialized"}');
+  await b.handleLine('{"jsonrpc":"2.0","method":"notifications/test"}');
   assert.deepEqual(out, []);
+});
+
+const initialized = '{"jsonrpc":"2.0","method":"notifications/initialized"}';
+
+test("GET stream answering 405 is not retried and logs nothing", async () => {
+  const logs = [];
+  const f = fakeFetch((init) => new Response(null, { status: init.method === "GET" ? 405 : 202 }));
+  const b = new Bridge({ config, send: () => {}, fetch: f, log: (l) => logs.push(l) });
+  await b.handleLine(initialized);
+  await b.stream;
+  assert.deepEqual(f.calls.map((c) => c.init.method), ["POST", "GET"]);
+  assert.deepEqual(logs, []);
+});
+
+test("GET stream reconnects with a bounded backoff, then gives up", async () => {
+  const logs = [];
+  const f = fakeFetch((init) => new Response(null, { status: init.method === "GET" ? 503 : 202 }));
+  const b = new Bridge({ config, send: () => {}, fetch: f, log: (l) => logs.push(l), streamRetry: { baseMs: 1, maxMs: 4, attempts: 3 } });
+  await b.handleLine(initialized);
+  await b.stream;
+  assert.equal(f.calls.filter((c) => c.init.method === "GET").length, 4);
+  assert.match(logs.at(-1), /giving up after 3/);
+});
+
+test("close() stops an open GET stream", async () => {
+  const out = [];
+  const f = fakeFetch((init) => {
+    if (init.method !== "GET") return new Response(null, { status: 202 });
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n'));
+        init.signal.addEventListener("abort", () => c.error(init.signal.reason));
+      },
+    });
+    return response(body, { type: "text/event-stream" });
+  });
+  const b = new Bridge({ config, send: (m) => out.push(m), fetch: f });
+  await b.handleLine(initialized);
+  while (!out.length) await new Promise((ok) => setTimeout(ok, 5));
+  await b.close();
+  assert.equal(out[0].method, "notifications/tools/list_changed");
+  assert.equal(f.calls.filter((c) => c.init.method === "GET").length, 1);
 });
 
 test("HTTP errors become JSON-RPC errors for requests", async () => {

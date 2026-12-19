@@ -7,7 +7,10 @@ import { fileURLToPath } from "node:url";
 
 const BIN = fileURLToPath(new URL("../bin/besonic-mcp.js", import.meta.url));
 
-function mockEndpoint() {
+// With `stream: true` the mock offers the GET stream: the first GET sends a notification with
+// event id 1 and then drops; the reconnect must carry Last-Event-ID 1 and gets a server request.
+// Without it, GET answers 405 like a server that has no stream.
+function mockEndpoint({ stream = false } = {}) {
   const seen = [];
   const server = createServer((req, res) => {
     let body = "";
@@ -15,8 +18,17 @@ function mockEndpoint() {
     req.on("end", () => {
       seen.push({ method: req.method, headers: req.headers, body });
       if (req.method === "DELETE") return res.writeHead(200).end();
+      if (req.method === "GET") {
+        if (!stream) return res.writeHead(405).end();
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (seen.filter((s) => s.method === "GET").length === 1) {
+          const note = { jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "hello" } };
+          return res.end(`retry: 20\nid: 1\ndata: ${JSON.stringify(note)}\n\n`);
+        }
+        return res.write(`id: 2\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: "srv-1", method: "ping" })}\n\n`);
+      }
       const msg = JSON.parse(body);
-      if (msg.id === undefined) return res.writeHead(202).end();
+      if (msg.id === undefined || msg.method === undefined) return res.writeHead(202).end();
       if (msg.method === "initialize") {
         res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "abc" });
         return res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { serverInfo: { name: "mock", version: "1" } } }));
@@ -27,6 +39,37 @@ function mockEndpoint() {
   });
   return new Promise((ok) => server.listen(0, () => ok({ server, seen, url: `http://localhost:${server.address().port}/mcp` })));
 }
+
+// Keeps stdin open so the test can talk to the bridge while the GET stream is running.
+function start(env) {
+  const p = spawn(process.execPath, [BIN], { env: { PATH: process.env.PATH, ...env } });
+  const lines = [];
+  let err = "";
+  let buf = "";
+  const waiters = [];
+  p.stdout.on("data", (c) => {
+    buf += c;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      lines.push(JSON.parse(buf.slice(0, i)));
+      buf = buf.slice(i + 1);
+    }
+    for (const w of [...waiters]) if (w.pred()) waiters.splice(waiters.indexOf(w), 1) && w.ok();
+  });
+  p.stderr.on("data", (c) => (err += c));
+  const exited = new Promise((ok) => p.on("close", (code) => ok({ code, err })));
+  return {
+    lines,
+    write: (m) => p.stdin.write(JSON.stringify(m) + "\n"),
+    end: () => p.stdin.end(),
+    exited,
+    waitFor: (pred) => new Promise((ok) => (pred() ? ok() : waiters.push({ pred, ok }))),
+  };
+}
+
+const until = async (pred) => {
+  while (!pred()) await new Promise((ok) => setTimeout(ok, 10));
+};
 
 function run(args, env, input) {
   return new Promise((ok) => {
@@ -51,8 +94,36 @@ test("bridge relays a session over stdio", async () => {
   server.close();
   const lines = r.out.trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(lines.map((l) => l.id), [1, 2]);
-  assert.equal(seen[2].headers["mcp-session-id"], "abc");
-  assert.equal(seen[0].headers.authorization, "Bearer test-key");
+  const posts = seen.filter((s) => s.method === "POST");
+  assert.equal(posts[2].headers["mcp-session-id"], "abc");
+  assert.equal(posts[0].headers.authorization, "Bearer test-key");
+  assert.equal(seen.at(-1).method, "DELETE");
+  assert.doesNotMatch(r.err, /stream/, "a 405 on GET stays silent");
+});
+
+test("bridge relays server messages from the GET stream and resumes after a drop", async () => {
+  const { server, seen, url } = await mockEndpoint({ stream: true });
+  const b = start({ BESONIC_MCP_URL: url, BESONIC_API_KEY: "test-key" });
+  b.write({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+  b.write({ jsonrpc: "2.0", method: "notifications/initialized" });
+  await b.waitFor(() => b.lines.some((l) => l.method === "ping"));
+  b.write({ jsonrpc: "2.0", id: "srv-1", result: {} });
+  await until(() => seen.some((s) => s.method === "POST" && s.body.includes('"srv-1"')));
+  b.end();
+  const r = await b.exited;
+  server.closeAllConnections();
+  server.close();
+  assert.equal(r.code, 0);
+  assert.deepEqual(b.lines.map((l) => l.id ?? l.method), [1, "notifications/message", "srv-1"]);
+  const gets = seen.filter((s) => s.method === "GET");
+  assert.equal(gets.length, 2);
+  for (const g of gets) {
+    assert.equal(g.headers["mcp-session-id"], "abc");
+    assert.equal(g.headers.authorization, "Bearer test-key");
+    assert.equal(g.headers.accept, "text/event-stream");
+  }
+  assert.equal(gets[0].headers["last-event-id"], undefined);
+  assert.equal(gets[1].headers["last-event-id"], "1");
   assert.equal(seen.at(-1).method, "DELETE");
 });
 
