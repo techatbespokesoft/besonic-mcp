@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { readConfig } from "../src/config.js";
 import { Bridge } from "../src/bridge.js";
 import { snippet } from "../src/snippets.js";
+import { VERSION } from "../src/version.js";
 
 const log = (s) => process.stderr.write(`[besonic-mcp] ${s}\n`);
 const [cmd, arg] = process.argv.slice(2);
@@ -30,7 +31,7 @@ if (cmd === "config") {
   const bridge = new Bridge({ config, send: (m) => replies.push(m), log });
   await bridge.handleLine(JSON.stringify({
     jsonrpc: "2.0", id: 1, method: "initialize",
-    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "besonic-mcp-doctor", version: "0.1.0" } },
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "besonic-mcp-doctor", version: VERSION } },
   }));
   const r = replies.find((m) => m.id === 1);
   if (r && r.result) {

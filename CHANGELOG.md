@@ -5,6 +5,22 @@ versioning.
 
 ## Unreleased
 
+## [1.2.0] - 2026-12-19
+
+### Added
+
+- Server-initiated messages: after `notifications/initialized` the bridge opens the optional GET
+  event stream and relays server notifications and requests to stdout. A `405` is ignored silently.
+  Drops reconnect with `Last-Event-ID` and a bounded backoff (0.5 s doubling to 5 s, 5 attempts).
+- Integration test against a Streamable HTTP server built with the MCP reference SDK, run by
+  `npm test` in CI. The SDK is a dev dependency only.
+
+### Changed
+
+- The bridge closes the GET stream before ending the session with `DELETE`.
+- The SSE parser keeps `id` and `retry` fields and skips events with empty data.
+- Config snippets and `doctor` take the version from `src/version.js`.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
