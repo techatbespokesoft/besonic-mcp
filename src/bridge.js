@@ -9,6 +9,12 @@ const PROTOCOL_VERSION = "2025-06-18";
 // bridge gives up after this many failed attempts in a row. A received event resets the count.
 const STREAM_RETRY = { baseMs: 500, maxMs: 5000, attempts: 5 };
 
+// Retry policy for idempotent requests answered with 429 or 503: at most `attempts` tries in total.
+// A Retry-After header is honoured; otherwise the delay doubles from `baseMs` with jitter. Every
+// delay is capped at `maxMs`.
+const RETRY = { attempts: 3, baseMs: 500, maxMs: 30000 };
+const RETRY_STATUS = new Set([429, 503]);
+
 const sleep = (ms, signal) =>
   new Promise((ok) => {
     if (signal.aborted) return ok();
@@ -20,6 +26,25 @@ const sleep = (ms, signal) =>
     const t = setTimeout(done, ms);
     signal.addEventListener("abort", done);
   });
+
+/**
+ * True for requests that are safe to send again: initialize and every method ending in "/list".
+ * Tool calls and every other method may have side effects and are never retried.
+ */
+export function isIdempotent(msg) {
+  if (!msg || msg.id === undefined || typeof msg.method !== "string") return false;
+  return msg.method === "initialize" || msg.method.endsWith("/list");
+}
+
+/** Retry-After as milliseconds: delay-seconds or an HTTP date. Undefined when absent or invalid. */
+export function parseRetryAfter(value, now = Date.now()) {
+  if (value === null || value === undefined) return undefined;
+  const v = String(value).trim();
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  const at = /[a-z]/i.test(v) ? Date.parse(v) : NaN; // dates carry a weekday or month name
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, at - now);
+}
 
 export function rpcError(id, code, message) {
   return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
@@ -33,8 +58,15 @@ export class Bridge {
    * @param {typeof fetch} [o.fetch]
    * @param {(line: string) => void} [o.log] diagnostics, never stdout
    * @param {object} [o.streamRetry] override STREAM_RETRY (tests)
+   * @param {object} [o.retry] override RETRY (tests)
+   * @param {(ms: number, signal: AbortSignal) => Promise<void>} [o.sleep] timer used between retries
+   * @param {() => number} [o.random] jitter source in [0, 1)
+   * @param {() => number} [o.now] wall clock in ms, for Retry-After dates
    */
-  constructor({ config, send, fetch: f = globalThis.fetch, log = () => {}, streamRetry = {} }) {
+  constructor({
+    config, send, fetch: f = globalThis.fetch, log = () => {}, streamRetry = {}, retry = {},
+    sleep: wait = sleep, random = Math.random, now = Date.now,
+  }) {
     this.config = config;
     this.send = send;
     this.fetch = f;
@@ -42,6 +74,10 @@ export class Bridge {
     this.sessionId = undefined;
     this.protocolVersion = undefined;
     this.streamRetry = { ...STREAM_RETRY, ...streamRetry };
+    this.retry = { ...RETRY, ...retry };
+    this.wait = wait;
+    this.random = random;
+    this.now = now;
     this.stream = undefined; // promise of the running GET stream loop
     this.closing = new AbortController();
   }
@@ -83,27 +119,47 @@ export class Bridge {
   }
 
   async forward(msg) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(new Error("timeout")), this.config.timeoutMs);
-    try {
-      const res = await this.fetch(this.config.url, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(msg),
-        signal: ctrl.signal,
-      });
-      const sid = res.headers.get("mcp-session-id");
-      if (sid) this.sessionId = sid;
-      if (res.status === 202 || res.status === 204) return;
-      if (res.status === 404 && this.sessionId) this.sessionId = undefined;
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const type = res.headers.get("content-type") || "";
-      if (type.includes("text/event-stream")) await this.relaySSE(res);
-      else this.relayJSON(await res.text());
-      if (msg.method === "initialize") this.protocolVersion = PROTOCOL_VERSION;
-    } finally {
-      clearTimeout(timer);
+    const tries = isIdempotent(msg) ? this.retry.attempts : 1;
+    let delay = 0;
+    for (let attempt = 1; ; attempt++) {
+      if (delay) await this.wait(delay, this.closing.signal);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(new Error("timeout")), this.config.timeoutMs);
+      try {
+        const res = await this.fetch(this.config.url, {
+          method: "POST",
+          headers: this.headers(),
+          body: JSON.stringify(msg),
+          signal: ctrl.signal,
+        });
+        const sid = res.headers.get("mcp-session-id");
+        if (sid) this.sessionId = sid;
+        if (RETRY_STATUS.has(res.status) && attempt < tries) {
+          delay = this.retryDelay(res, attempt);
+          await res.body?.cancel().catch(() => {});
+          this.log(`HTTP ${res.status} on ${msg.method}, retry ${attempt}/${tries - 1} in ${(delay / 1000).toFixed(1)} s`);
+          continue;
+        }
+        if (res.status === 202 || res.status === 204) return;
+        if (res.status === 404 && this.sessionId) this.sessionId = undefined;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const type = res.headers.get("content-type") || "";
+        if (type.includes("text/event-stream")) await this.relaySSE(res);
+        else this.relayJSON(await res.text());
+        if (msg.method === "initialize") this.protocolVersion = PROTOCOL_VERSION;
+        return;
+      } finally {
+        clearTimeout(timer);
+      }
     }
+  }
+
+  /** Delay before the next try: Retry-After when the server sent it, else backoff with jitter. */
+  retryDelay(res, attempt) {
+    const { baseMs, maxMs } = this.retry;
+    const after = parseRetryAfter(res.headers.get("retry-after"), this.now());
+    const ms = after ?? baseMs * 2 ** (attempt - 1) * (0.5 + this.random() / 2);
+    return Math.min(Math.round(ms), maxMs);
   }
 
   /**

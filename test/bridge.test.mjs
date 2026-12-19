@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Bridge } from "../src/bridge.js";
+import { Bridge, isIdempotent, parseRetryAfter } from "../src/bridge.js";
 
 const config = { ok: true, url: "https://example.com/mcp", token: "k", timeoutMs: 1000 };
 
@@ -115,4 +115,93 @@ test("invalid JSON yields a parse error", async () => {
   const b = new Bridge({ config, send: (m) => out.push(m), fetch: fakeFetch(() => assert.fail()) });
   await b.handleLine("{oops");
   assert.equal(out[0].error.code, -32700);
+});
+
+// Retries on 429 and 503. The timer is replaced so the tests never wait.
+function retryBridge(statuses, { headers = {}, now = () => 0, random = () => 0 } = {}) {
+  const out = [];
+  const logs = [];
+  const waits = [];
+  const f = fakeFetch((init, n) => {
+    const status = statuses[n - 1];
+    if (status) return response("busy", { status, type: "text/plain", headers });
+    const id = JSON.parse(init.body).id;
+    return response(JSON.stringify({ jsonrpc: "2.0", id, result: {} }));
+  });
+  const b = new Bridge({
+    config, send: (m) => out.push(m), fetch: f, log: (l) => logs.push(l),
+    sleep: async (ms) => waits.push(ms), now, random,
+  });
+  return { b, f, out, logs, waits };
+}
+
+test("retries tools/list after 429 with exponential backoff and jitter", async () => {
+  const { b, f, out, logs, waits } = retryBridge([429, 429], { random: () => 0.5 });
+  await b.handleLine('{"jsonrpc":"2.0","id":4,"method":"tools/list"}');
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(waits, [375, 750]);
+  assert.deepEqual(out.map((m) => m.id), [4]);
+  assert.ok(out[0].result);
+  assert.equal(logs.length, 2);
+  assert.match(logs[0], /HTTP 429 on tools\/list, retry 1\/2 in 0\.4 s/);
+  assert.match(logs[1], /retry 2\/2/);
+});
+
+test("gives up on initialize after 3 attempts answering 503", async () => {
+  const { b, f, out, waits } = retryBridge([503, 503, 503]);
+  await b.handleLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}');
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(waits, [250, 500]);
+  assert.match(out[0].error.message, /HTTP 503/);
+});
+
+test("honours Retry-After in seconds", async () => {
+  const { b, waits } = retryBridge([503], { headers: { "retry-after": "2" } });
+  await b.handleLine('{"jsonrpc":"2.0","id":1,"method":"resources/list"}');
+  assert.deepEqual(waits, [2000]);
+});
+
+test("honours Retry-After as an HTTP date", async () => {
+  const now = Date.UTC(2026, 11, 19, 9, 0, 0);
+  const at = new Date(now + 5000).toUTCString();
+  const { b, waits } = retryBridge([429], { headers: { "retry-after": at }, now: () => now });
+  await b.handleLine('{"jsonrpc":"2.0","id":1,"method":"prompts/list"}');
+  assert.deepEqual(waits, [5000]);
+});
+
+test("caps the Retry-After delay at 30 s", async () => {
+  const { b, waits } = retryBridge([429], { headers: { "retry-after": "120" } });
+  await b.handleLine('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+  assert.deepEqual(waits, [30000]);
+});
+
+test("never retries tools/call", async () => {
+  for (const status of [429, 503]) {
+    const { b, f, out, logs, waits } = retryBridge([status]);
+    await b.handleLine('{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"x"}}');
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(waits, []);
+    assert.deepEqual(logs, [`request failed: HTTP ${status}`]);
+    assert.match(out[0].error.message, new RegExp(`HTTP ${status}`));
+  }
+});
+
+test("only initialize and */list requests count as idempotent", () => {
+  assert.equal(isIdempotent({ id: 1, method: "initialize" }), true);
+  assert.equal(isIdempotent({ id: 1, method: "resources/templates/list" }), true);
+  assert.equal(isIdempotent({ id: 1, method: "tools/call" }), false);
+  assert.equal(isIdempotent({ id: 1, method: "resources/read" }), false);
+  assert.equal(isIdempotent({ method: "notifications/initialized" }), false);
+  assert.equal(isIdempotent({ id: 1, result: {} }), false);
+});
+
+test("parseRetryAfter reads seconds and dates and rejects junk", () => {
+  const now = Date.UTC(2026, 11, 19, 9, 0, 0);
+  assert.equal(parseRetryAfter("0", now), 0);
+  assert.equal(parseRetryAfter(" 7 ", now), 7000);
+  assert.equal(parseRetryAfter(new Date(now + 3000).toUTCString(), now), 3000);
+  assert.equal(parseRetryAfter(new Date(now - 3000).toUTCString(), now), 0);
+  assert.equal(parseRetryAfter(null, now), undefined);
+  assert.equal(parseRetryAfter("-1", now), undefined);
+  assert.equal(parseRetryAfter("soon", now), undefined);
 });

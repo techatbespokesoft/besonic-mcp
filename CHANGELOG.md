@@ -5,6 +5,12 @@ versioning.
 
 ## Unreleased
 
+### Added
+
+- Retry with backoff when the endpoint answers `429` or `503`, for `initialize` and `*/list`
+  requests only: at most 3 attempts, `Retry-After` honoured (seconds or HTTP date, capped at 30 s),
+  otherwise exponential backoff with jitter. One stderr line per retry. Tool calls are never retried.
+
 ## [1.2.0] - 2026-12-19
 
 ### Added

@@ -76,6 +76,10 @@ client (stdio) -> besonic-mcp -> HTTPS POST (JSON-RPC) -> hosted Besonic MCP end
   endpoint offers no such stream and is ignored silently. If the stream drops, the bridge reconnects
   with `Last-Event-ID` so the endpoint can replay missed events, waiting 0.5 s and doubling up to 5 s
   (or the endpoint's `retry` value), and gives up after 5 failed attempts in a row.
+- Retries `initialize` and `*/list` requests when the endpoint answers `429` or `503`, at most 3
+  attempts in total. It waits for the endpoint's `Retry-After` (seconds or an HTTP date) when set,
+  otherwise 0.5 s doubling with jitter, and never more than 30 s. Each retry logs one line to stderr.
+  Tool calls and other methods that may have side effects are never retried.
 - Turns HTTP failures and timeouts into JSON-RPC errors so the client shows a useful message.
 - Closes the GET stream and ends the session with `DELETE` when the client closes stdin.
 - Writes diagnostics to stderr only, never stdout.
