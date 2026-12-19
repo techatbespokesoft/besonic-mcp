@@ -31,7 +31,7 @@ function mockEndpoint({ stream = false } = {}) {
       if (msg.id === undefined || msg.method === undefined) return res.writeHead(202).end();
       if (msg.method === "initialize") {
         res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "abc" });
-        return res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { serverInfo: { name: "mock", version: "1" } } }));
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", serverInfo: { name: "mock", version: "1" } } }));
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [] } })}\n\n`);
@@ -128,11 +128,51 @@ test("bridge relays server messages from the GET stream and resumes after a drop
 });
 
 test("doctor reports success against a reachable endpoint", async () => {
-  const { server, url } = await mockEndpoint();
+  const { server, seen, url } = await mockEndpoint();
   const r = await run(["doctor"], { BESONIC_MCP_URL: url }, "");
   server.close();
   assert.equal(r.code, 0);
+  assert.equal(r.out, "");
   assert.match(r.err, /ok: mock 1/);
+  assert.match(r.err, /protocol version: 2025-06-18/);
+  assert.match(r.err, /GET stream: not offered \(405\)/);
+  assert.match(r.err, /initialize round trip: \d+ ms/);
+  assert.deepEqual(seen.map((s) => s.method), ["POST", "POST", "GET", "DELETE"]);
+});
+
+test("doctor --json prints a machine-readable report and sees an open GET stream", async () => {
+  const { server, seen, url } = await mockEndpoint({ stream: true });
+  const r = await run(["doctor", "--json"], { BESONIC_MCP_URL: url, BESONIC_API_KEY: "test-key" }, "");
+  server.closeAllConnections();
+  server.close();
+  assert.equal(r.code, 0);
+  const report = JSON.parse(r.out);
+  assert.equal(report.ok, true);
+  assert.equal(report.endpoint, url);
+  assert.equal(report.apiKey, true);
+  assert.deepEqual(report.server, { name: "mock", version: "1" });
+  assert.equal(report.protocolVersion, "2025-06-18");
+  assert.equal(report.getStream, "open");
+  assert.ok(Number.isInteger(report.initializeMs) && report.initializeMs >= 0);
+  const get = seen.find((s) => s.method === "GET");
+  assert.equal(get.headers["mcp-session-id"], "abc");
+  assert.equal(get.headers.accept, "text/event-stream");
+  assert.doesNotMatch(r.out, /test-key/);
+});
+
+test("doctor --json reports a failure with exit code 1", async () => {
+  const r = await run(["doctor", "--json"], {}, "");
+  assert.equal(r.code, 1);
+  const report = JSON.parse(r.out);
+  assert.equal(report.ok, false);
+  assert.equal(report.endpoint, null);
+  assert.match(report.error, /not configured/);
+});
+
+test("doctor rejects unknown options", async () => {
+  const r = await run(["doctor", "--yaml"], {}, "");
+  assert.equal(r.code, 2);
+  assert.match(r.err, /unknown option: --yaml/);
 });
 
 test("doctor fails clearly without an endpoint", async () => {

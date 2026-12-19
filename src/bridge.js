@@ -162,6 +162,35 @@ export class Bridge {
     return Math.min(Math.round(ms), maxMs);
   }
 
+  streamHeaders(lastEventId) {
+    const extra = { accept: "text/event-stream" };
+    if (lastEventId !== undefined) extra["last-event-id"] = lastEventId;
+    const headers = this.headers(extra);
+    delete headers["content-type"];
+    return headers;
+  }
+
+  /**
+   * One GET to learn whether the endpoint offers the stream, closed right away. Resolves to
+   * "open", "not offered" (405), "HTTP <status>" or "error: <message>".
+   */
+  async probeStream() {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error("timeout")), this.config.timeoutMs);
+    try {
+      const res = await this.fetch(this.config.url, { method: "GET", headers: this.streamHeaders(), signal: ctrl.signal });
+      const type = res.headers.get("content-type") || "";
+      await res.body?.cancel().catch(() => {});
+      if (res.status === 405) return "not offered";
+      return res.ok && type.includes("text/event-stream") ? "open" : `HTTP ${res.status}`;
+    } catch (err) {
+      return `error: ${err.message}`;
+    } finally {
+      clearTimeout(timer);
+      ctrl.abort();
+    }
+  }
+
   /**
    * Open the optional GET stream for server-initiated messages, once per bridge. Runs in the
    * background until the server ends it for good, the retries run out, or close() is called.
@@ -178,13 +207,9 @@ export class Bridge {
     let retryMs;
     let failures = 0;
     while (!signal.aborted) {
-      const extra = { accept: "text/event-stream" };
-      if (lastEventId !== undefined) extra["last-event-id"] = lastEventId;
-      const headers = this.headers(extra);
-      delete headers["content-type"];
       let res;
       try {
-        res = await this.fetch(this.config.url, { method: "GET", headers, signal });
+        res = await this.fetch(this.config.url, { method: "GET", headers: this.streamHeaders(lastEventId), signal });
       } catch (err) {
         if (signal.aborted) return;
         this.log(`stream: ${err.message}`);

@@ -59,7 +59,33 @@ Append [examples/codex-config.toml](examples/codex-config.toml) to `~/.codex/con
 BESONIC_MCP_URL=https://<endpoint> BESONIC_API_KEY=<key> npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 doctor
 ```
 
-`doctor` validates the settings, sends an MCP `initialize` request and prints the server name.
+`doctor` validates the settings, sends an MCP `initialize` request and prints:
+
+- the server name and version,
+- the protocol version the server answered with,
+- whether the server offers the GET event stream (`open`, or `not offered (405)`),
+- the round-trip time of `initialize` in milliseconds.
+
+Add `--json` for a machine-readable report on stdout, for scripts and CI. The exit code is `0`
+when the endpoint answered `initialize` and `1` otherwise.
+
+```bash
+npx -y github:techatbespokesoft/besonic-mcp#v1.2.0 doctor --json
+```
+
+```json
+{
+  "ok": true,
+  "endpoint": "https://<endpoint>",
+  "apiKey": true,
+  "initializeMs": 182,
+  "server": { "name": "besonic", "version": "1.0.0" },
+  "protocolVersion": "2025-06-18",
+  "getStream": "open"
+}
+```
+
+On failure the report has `"ok": false` and an `error` message. The API key itself is never printed.
 
 ## How it works
 

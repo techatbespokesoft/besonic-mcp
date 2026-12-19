@@ -10,6 +10,10 @@ versioning.
 - Retry with backoff when the endpoint answers `429` or `503`, for `initialize` and `*/list`
   requests only: at most 3 attempts, `Retry-After` honoured (seconds or HTTP date, capped at 30 s),
   otherwise exponential backoff with jitter. One stderr line per retry. Tool calls are never retried.
+- `doctor` reports the protocol version the server answered with, whether it offers the GET event
+  stream (`open` or `not offered` on `405`) and the round-trip time of `initialize`.
+- `doctor --json` prints the same report as JSON on stdout, exit code `1` on failure.
+- Integration test running `doctor --json` against the MCP reference server.
 
 ## [1.2.0] - 2026-12-19
 

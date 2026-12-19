@@ -101,3 +101,19 @@ test("bridge works against the MCP reference server", async () => {
   }
   assert.equal(err, "");
 });
+
+test("doctor --json reads the reference server", async () => {
+  const srv = await referenceServer();
+  const p = spawn(process.execPath, [BIN, "doctor", "--json"], { env: { PATH: process.env.PATH, BESONIC_MCP_URL: srv.url } });
+  let out = "";
+  let err = "";
+  p.stdout.on("data", (c) => (out += c));
+  p.stderr.on("data", (c) => (err += c));
+  const code = await new Promise((ok) => p.on("close", ok));
+  await srv.close();
+  assert.equal(code, 0, err);
+  const report = JSON.parse(out);
+  assert.equal(report.server.name, "reference");
+  assert.match(report.protocolVersion, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(report.getStream, "open");
+});
