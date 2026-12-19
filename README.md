@@ -88,7 +88,11 @@ npm run lint
 npm test
 ```
 
-Tests include an end-to-end run of the CLI against a local mock endpoint.
+Tests include an end-to-end run of the CLI against a local mock endpoint, and an integration test
+that runs it against a Streamable HTTP server built with the MCP reference SDK
+(`@modelcontextprotocol/sdk`, a dev dependency only; the published bridge has no dependencies). The
+integration test covers `initialize`, `tools/list`, a tool call and a notification delivered over
+the GET stream. CI runs all of them with `npm test`.
 
 ## Roadmap
 
