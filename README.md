@@ -27,7 +27,7 @@ npx -y github:techatbespokesoft/besonic-mcp#v1.3.0 doctor
 |---|---|---|
 | `BESONIC_MCP_URL` | yes | Your Besonic MCP endpoint. Must be `https`, or `http` on localhost. |
 | `BESONIC_API_KEY` | yes for hosted use | Sent as `Authorization: Bearer <key>`. |
-| `BESONIC_MCP_TIMEOUT_MS` | no | Per-request timeout, default 60000. |
+| `BESONIC_MCP_TIMEOUT_MS` | no | Per-request timeout in milliseconds, default 60000. Must be a positive whole number. |
 
 Print a ready-made config for your client:
 
@@ -110,7 +110,13 @@ client (stdio) -> besonic-mcp -> HTTPS POST (JSON-RPC) -> hosted Besonic MCP end
   attempts in total. It waits for the endpoint's `Retry-After` (seconds or an HTTP date) when set,
   otherwise 0.5 s doubling with jitter, and never more than 30 s. Each retry logs one line to stderr.
   Tool calls and other methods that may have side effects are never retried.
-- Turns HTTP failures and timeouts into JSON-RPC errors so the client shows a useful message.
+- If a request after `initialize` gets `404` while a session is open, the endpoint has dropped the
+  session. The bridge forgets the session id, logs one line to stderr and answers the request with
+  JSON-RPC error `-32001` asking the client to reconnect. It does not start a new session on its
+  own, since the client owns the `initialize` handshake.
+- Aborts any request that runs longer than `BESONIC_MCP_TIMEOUT_MS` (default 60 s), including a slow
+  event stream response, and answers it with a JSON-RPC error that names the limit.
+- Turns HTTP failures into JSON-RPC errors so the client shows a useful message.
 - Closes the GET stream and ends the session with `DELETE` when the client closes stdin.
 - Writes diagnostics to stderr only, never stdout.
 

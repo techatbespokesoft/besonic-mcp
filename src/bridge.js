@@ -8,6 +8,12 @@ const PROTOCOL_VERSION = "2025-06-18";
 // Versions the bridge knows. The server's choice is used either way; an unknown one logs a warning.
 export const KNOWN_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+// JSON-RPC error codes the bridge answers with itself.
+const ENDPOINT_ERROR = -32000;
+const SESSION_EXPIRED = -32001;
+export const SESSION_EXPIRED_MESSAGE =
+  "Besonic session expired on the endpoint. Reconnect: restart the MCP server or send initialize again.";
+
 // Reconnect policy for the optional GET stream: delay doubles from the base up to the cap, and the
 // bridge gives up after this many failed attempts in a row. A received event resets the count.
 const STREAM_RETRY = { baseMs: 500, maxMs: 5000, attempts: 5 };
@@ -51,6 +57,14 @@ export function parseRetryAfter(value, now = Date.now()) {
 
 export function rpcError(id, code, message) {
   return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
+}
+
+/** A failure with its own JSON-RPC code and message, passed to the client as is. */
+class RpcFailure extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
 }
 
 export class Bridge {
@@ -117,8 +131,12 @@ export class Bridge {
       await this.forward(msg);
       if (msg.method === "notifications/initialized") this.openStream();
     } catch (err) {
+      if (err instanceof RpcFailure) {
+        if (isRequest) this.send(rpcError(msg.id, err.code, err.message));
+        return;
+      }
       this.log(`request failed: ${err.message}`);
-      if (isRequest) this.send(rpcError(msg.id, -32000, `Besonic endpoint error: ${err.message}`));
+      if (isRequest) this.send(rpcError(msg.id, ENDPOINT_ERROR, `Besonic endpoint error: ${err.message}`));
     }
   }
 
@@ -142,6 +160,13 @@ export class Bridge {
     this.protocolVersion = version;
   }
 
+  /** The endpoint no longer knows the session: forget it so the client can start a new one. */
+  dropSession() {
+    this.sessionId = undefined;
+    this.protocolVersion = undefined;
+    this.log("session expired on the endpoint (HTTP 404); the client must reconnect");
+  }
+
   async forward(msg) {
     const tries = isIdempotent(msg) ? this.retry.attempts : 1;
     const initialize = msg.method === "initialize";
@@ -150,7 +175,7 @@ export class Bridge {
     for (let attempt = 1; ; attempt++) {
       if (delay) await this.wait(delay, this.closing.signal);
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(new Error("timeout")), this.config.timeoutMs);
+      const timer = setTimeout(() => ctrl.abort(this.timeoutError()), this.config.timeoutMs);
       try {
         const res = await this.fetch(this.config.url, {
           method: "POST",
@@ -167,7 +192,11 @@ export class Bridge {
           continue;
         }
         if (res.status === 202 || res.status === 204) return;
-        if (res.status === 404 && this.sessionId) this.sessionId = undefined;
+        if (res.status === 404 && this.sessionId && !initialize) {
+          await res.body?.cancel().catch(() => {});
+          this.dropSession();
+          throw new RpcFailure(SESSION_EXPIRED, SESSION_EXPIRED_MESSAGE);
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const type = res.headers.get("content-type") || "";
         if (type.includes("text/event-stream")) await this.relaySSE(res);
@@ -176,11 +205,15 @@ export class Bridge {
         return;
       } catch (err) {
         if (initialize) this.initId = undefined;
-        throw err;
+        throw ctrl.signal.aborted ? ctrl.signal.reason : err;
       } finally {
         clearTimeout(timer);
       }
     }
+  }
+
+  timeoutError() {
+    return new Error(`timed out after ${this.config.timeoutMs} ms (BESONIC_MCP_TIMEOUT_MS)`);
   }
 
   /** Delay before the next try: Retry-After when the server sent it, else backoff with jitter. */
@@ -205,7 +238,7 @@ export class Bridge {
    */
   async probeStream() {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(new Error("timeout")), this.config.timeoutMs);
+    const timer = setTimeout(() => ctrl.abort(this.timeoutError()), this.config.timeoutMs);
     try {
       const res = await this.fetch(this.config.url, { method: "GET", headers: this.streamHeaders(), signal: ctrl.signal });
       const type = res.headers.get("content-type") || "";
@@ -247,6 +280,7 @@ export class Bridge {
         if (res.status === 405) return; // the server does not offer a GET stream
         if (res.status === 404) {
           this.log("stream: session not found, not reconnecting");
+          this.stream = undefined; // a new session may open the stream again
           return;
         }
         const type = res.headers.get("content-type") || "";

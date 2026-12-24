@@ -4,11 +4,17 @@ export const NOT_CONFIGURED =
   "Besonic MCP endpoint is not configured. Set BESONIC_MCP_URL to the endpoint your Bespoke " +
   "account manager gave you. See https://github.com/techatbespokesoft/besonic-mcp#roadmap";
 
+export const DEFAULT_TIMEOUT_MS = 60000;
+
 export function readConfig(env = process.env) {
   const raw = (env.BESONIC_MCP_URL || "").trim();
   const token = (env.BESONIC_API_KEY || "").trim() || undefined;
-  const timeoutMs = Number(env.BESONIC_MCP_TIMEOUT_MS || 60000);
+  const rawTimeout = (env.BESONIC_MCP_TIMEOUT_MS || "").trim();
+  const timeoutMs = rawTimeout ? Number(rawTimeout) : DEFAULT_TIMEOUT_MS;
   if (!raw) return { ok: false, error: NOT_CONFIGURED, token, timeoutMs };
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
+    return { ok: false, error: `BESONIC_MCP_TIMEOUT_MS must be a positive whole number of milliseconds: ${rawTimeout}`, token, timeoutMs: DEFAULT_TIMEOUT_MS };
+  }
   let url;
   try {
     url = new URL(raw);

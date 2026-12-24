@@ -10,8 +10,8 @@ const BIN = fileURLToPath(new URL("../bin/besonic-mcp.js", import.meta.url));
 // With `stream: true` the mock offers the GET stream: the first GET sends a notification with
 // event id 1 and then drops; the reconnect must carry Last-Event-ID 1 and gets a server request.
 // Without it, GET answers 405 like a server that has no stream. `protocolVersion` is what the
-// initialize result names.
-function mockEndpoint({ stream = false, protocolVersion = "2025-06-18" } = {}) {
+// initialize result names; with `expire` every POST after initialize answers 404 (session gone).
+function mockEndpoint({ stream = false, protocolVersion = "2025-06-18", expire = false } = {}) {
   const seen = [];
   const server = createServer((req, res) => {
     let body = "";
@@ -29,6 +29,7 @@ function mockEndpoint({ stream = false, protocolVersion = "2025-06-18" } = {}) {
         return res.write(`id: 2\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: "srv-1", method: "ping" })}\n\n`);
       }
       const msg = JSON.parse(body);
+      if (expire && msg.method !== "initialize") return res.writeHead(404).end();
       if (msg.id === undefined || msg.method === undefined) return res.writeHead(202).end();
       if (msg.method === "initialize") {
         res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "abc" });
@@ -159,6 +160,22 @@ test("bridge warns once about an unknown protocol version and keeps it", async (
   assert.equal(r.err.trim().split("\n").length, 1);
   assert.match(r.err, /warning: .*2099-01-01/);
   assert.equal(seen.at(-1).headers["mcp-protocol-version"], "2099-01-01");
+});
+
+test("bridge reports an expired session and does not initialize again on its own", async () => {
+  const { server, seen, url } = await mockEndpoint({ expire: true });
+  const input = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+  ].map((m) => JSON.stringify(m)).join("\n") + "\n";
+  const r = await run([], { BESONIC_MCP_URL: url }, input);
+  server.close();
+  const lines = r.out.trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines[1].id, 2);
+  assert.equal(lines[1].error.code, -32001);
+  assert.match(lines[1].error.message, /session expired.*Reconnect/i);
+  assert.match(r.err, /session expired on the endpoint \(HTTP 404\)/);
+  assert.deepEqual(seen.map((s) => s.method), ["POST", "POST"], "no re-initialize and no DELETE");
 });
 
 test("doctor reports success against a reachable endpoint", async () => {

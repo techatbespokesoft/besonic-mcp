@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Bridge, isIdempotent, parseRetryAfter } from "../src/bridge.js";
+import { Bridge, isIdempotent, parseRetryAfter, SESSION_EXPIRED_MESSAGE } from "../src/bridge.js";
 
 const config = { ok: true, url: "https://example.com/mcp", token: "k", timeoutMs: 1000 };
 
@@ -260,4 +260,68 @@ test("takes the protocol version from an initialize result sent over SSE", async
   await b.handleLine(init());
   await b.handleLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}');
   assert.equal(f.calls[1].init.headers["mcp-protocol-version"], "2025-11-25");
+});
+
+// Session recovery: a 404 on a request that carries a session id means the endpoint dropped it.
+test("a 404 with a session id drops the session and asks the client to reconnect", async () => {
+  const out = [];
+  const logs = [];
+  const f = fakeFetch((init, n) => {
+    if (init.method === "DELETE") return assert.fail("no DELETE for an expired session");
+    if (n === 1) return response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18" } }), { headers: { "mcp-session-id": "s1" } });
+    if (n === 2) return response("gone", { status: 404, type: "text/plain" });
+    return response(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(init.body).id, result: {} }));
+  });
+  const b = new Bridge({ config, send: (m) => out.push(m), fetch: f, log: (l) => logs.push(l) });
+  await b.handleLine(init());
+  await b.handleLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}');
+  assert.equal(f.calls.length, 2, "the bridge does not initialize on its own");
+  assert.deepEqual(out[1], { jsonrpc: "2.0", id: 2, error: { code: -32001, message: SESSION_EXPIRED_MESSAGE } });
+  assert.deepEqual(logs, ["session expired on the endpoint (HTTP 404); the client must reconnect"]);
+  await b.handleLine(init());
+  assert.equal(f.calls[2].init.headers["mcp-session-id"], undefined);
+  assert.equal(f.calls[2].init.headers["mcp-protocol-version"], undefined);
+  await b.close();
+});
+
+test("a 404 without a session id stays a plain HTTP error", async () => {
+  const out = [];
+  const b = new Bridge({ config, send: (m) => out.push(m), fetch: fakeFetch(() => response("no", { status: 404 })) });
+  await b.handleLine('{"jsonrpc":"2.0","id":7,"method":"tools/list"}');
+  assert.equal(out[0].error.code, -32000);
+  assert.match(out[0].error.message, /HTTP 404/);
+});
+
+// Timeouts: the request is aborted and the client gets a JSON-RPC error.
+const hangUntilAborted = (init) =>
+  new Promise((_ok, fail) => init.signal.addEventListener("abort", () => fail(init.signal.reason)));
+
+test("a request that takes longer than the timeout becomes a JSON-RPC error", async () => {
+  const out = [];
+  const logs = [];
+  const f = fakeFetch((init) => hangUntilAborted(init));
+  const b = new Bridge({ config: { ...config, timeoutMs: 20 }, send: (m) => out.push(m), fetch: f, log: (l) => logs.push(l) });
+  await b.handleLine('{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"slow"}}');
+  assert.equal(out[0].id, 8);
+  assert.equal(out[0].error.code, -32000);
+  assert.match(out[0].error.message, /timed out after 20 ms \(BESONIC_MCP_TIMEOUT_MS\)/);
+  assert.match(logs[0], /timed out after 20 ms/);
+});
+
+test("the timeout also covers a slow event stream body", async () => {
+  const out = [];
+  const f = fakeFetch((init) => {
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n'));
+        init.signal.addEventListener("abort", () => c.error(init.signal.reason));
+      },
+    });
+    return response(body, { type: "text/event-stream" });
+  });
+  const b = new Bridge({ config: { ...config, timeoutMs: 20 }, send: (m) => out.push(m), fetch: f });
+  await b.handleLine('{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"slow"}}');
+  assert.equal(out[0].method, "notifications/progress");
+  assert.equal(out[1].id, 9);
+  assert.match(out[1].error.message, /timed out after 20 ms/);
 });
