@@ -5,6 +5,24 @@ versioning.
 
 ## Unreleased
 
+## [1.4.0] - 2026-12-24
+
+### Added
+
+- Session recovery: a `404` on a request that carries an `Mcp-Session-Id` drops the session, logs
+  one line to stderr and answers with JSON-RPC error `-32001` telling the client to reconnect. The
+  bridge does not initialize again on its own.
+- Tests for the protocol version header against the mock endpoint and the MCP reference server,
+  for expired sessions and for request timeouts.
+
+### Changed
+
+- `MCP-Protocol-Version` on every request after `initialize` (POST, GET stream, `DELETE`) carries
+  the version the server answered with, not the version the bridge asked for. An unknown version
+  is kept, with one warning line on stderr.
+- A request past `BESONIC_MCP_TIMEOUT_MS` (default 60000) is aborted and answered with a JSON-RPC
+  error that names the limit. A value that is not a positive whole number is rejected at startup.
+
 ## [1.3.0] - 2026-12-19
 
 ### Added
