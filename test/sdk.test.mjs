@@ -21,7 +21,9 @@ async function referenceServer() {
   await mcp.connect(transport);
   let streamOpen;
   const streamOpened = new Promise((ok) => (streamOpen = ok));
+  const seen = [];
   const http = createServer((req, res) => {
+    seen.push({ method: req.method, version: req.headers["mcp-protocol-version"] });
     if (req.method === "GET") {
       // The stream is usable once the server has sent its headers.
       const writeHead = res.writeHead;
@@ -38,7 +40,7 @@ async function referenceServer() {
     http.closeAllConnections();
     await new Promise((ok) => http.close(ok));
   };
-  return { url: `http://${LOOPBACK}:${http.address().port}/mcp`, streamOpened, close };
+  return { url: `http://${LOOPBACK}:${http.address().port}/mcp`, streamOpened, seen, close };
 }
 
 test("bridge works against the MCP reference server", async () => {
@@ -100,6 +102,49 @@ test("bridge works against the MCP reference server", async () => {
     await srv.close();
   }
   assert.equal(err, "");
+});
+
+test("bridge sends the version the reference server chose on later requests", async () => {
+  const srv = await referenceServer();
+  const p = spawn(process.execPath, [BIN], { env: { PATH: process.env.PATH, BESONIC_MCP_URL: srv.url } });
+  let out = "";
+  let err = "";
+  p.stdout.on("data", (c) => (out += c));
+  p.stderr.on("data", (c) => (err += c));
+  const exited = new Promise((ok) => p.on("close", ok));
+  const send = (m) => p.stdin.write(JSON.stringify(m) + "\n");
+  const replies = () => out.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const until = async (pred) => {
+    const end = Date.now() + 5000;
+    while (!pred()) {
+      if (Date.now() > end) throw new Error(`timed out; stderr: ${err}`);
+      await new Promise((ok) => setTimeout(ok, 10));
+    }
+  };
+  let init;
+  try {
+    // An older version the server supports: it answers with that one, not the bridge's default.
+    send({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+    });
+    await until(() => replies().some((m) => m.id === 1));
+    init = replies().find((m) => m.id === 1);
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    await until(() => replies().some((m) => m.id === 2));
+    await srv.streamOpened;
+  } finally {
+    p.stdin.end();
+    await exited;
+    await srv.close();
+  }
+  assert.equal(err, "");
+  assert.equal(init.result.protocolVersion, "2025-03-26");
+  assert.ok(replies().find((m) => m.id === 2).result, "tools/list answered");
+  const later = srv.seen.slice(1);
+  assert.deepEqual([...new Set(later.map((s) => s.method))].sort(), ["DELETE", "GET", "POST"]);
+  for (const s of later) assert.equal(s.version, "2025-03-26", s.method);
 });
 
 test("doctor --json reads the reference server", async () => {

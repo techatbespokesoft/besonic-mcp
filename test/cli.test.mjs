@@ -9,8 +9,9 @@ const BIN = fileURLToPath(new URL("../bin/besonic-mcp.js", import.meta.url));
 
 // With `stream: true` the mock offers the GET stream: the first GET sends a notification with
 // event id 1 and then drops; the reconnect must carry Last-Event-ID 1 and gets a server request.
-// Without it, GET answers 405 like a server that has no stream.
-function mockEndpoint({ stream = false } = {}) {
+// Without it, GET answers 405 like a server that has no stream. `protocolVersion` is what the
+// initialize result names.
+function mockEndpoint({ stream = false, protocolVersion = "2025-06-18" } = {}) {
   const seen = [];
   const server = createServer((req, res) => {
     let body = "";
@@ -31,7 +32,7 @@ function mockEndpoint({ stream = false } = {}) {
       if (msg.id === undefined || msg.method === undefined) return res.writeHead(202).end();
       if (msg.method === "initialize") {
         res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "abc" });
-        return res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", serverInfo: { name: "mock", version: "1" } } }));
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion, serverInfo: { name: "mock", version: "1" } } }));
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [] } })}\n\n`);
@@ -125,6 +126,39 @@ test("bridge relays server messages from the GET stream and resumes after a drop
   assert.equal(gets[0].headers["last-event-id"], undefined);
   assert.equal(gets[1].headers["last-event-id"], "1");
   assert.equal(seen.at(-1).method, "DELETE");
+});
+
+test("bridge sends the server's protocol version on every later request", async () => {
+  const { server, seen, url } = await mockEndpoint({ stream: true, protocolVersion: "2025-03-26" });
+  const b = start({ BESONIC_MCP_URL: url });
+  b.write({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+  b.write({ jsonrpc: "2.0", method: "notifications/initialized" });
+  await b.waitFor(() => b.lines.some((l) => l.method === "ping"));
+  b.write({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  await b.waitFor(() => b.lines.some((l) => l.id === 2));
+  b.end();
+  const r = await b.exited;
+  server.closeAllConnections();
+  server.close();
+  assert.equal(r.err, "");
+  assert.equal(seen[0].headers["mcp-protocol-version"], undefined);
+  const later = seen.slice(1);
+  assert.deepEqual([...new Set(later.map((s) => s.method))].sort(), ["DELETE", "GET", "POST"]);
+  for (const s of later) assert.equal(s.headers["mcp-protocol-version"], "2025-03-26", s.method);
+});
+
+test("bridge warns once about an unknown protocol version and keeps it", async () => {
+  const { server, seen, url } = await mockEndpoint({ protocolVersion: "2099-01-01" });
+  const input = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+  ].map((m) => JSON.stringify(m)).join("\n") + "\n";
+  const r = await run([], { BESONIC_MCP_URL: url }, input);
+  server.close();
+  assert.equal(r.err.trim().split("\n").length, 1);
+  assert.match(r.err, /warning: .*2099-01-01/);
+  assert.equal(seen.at(-1).headers["mcp-protocol-version"], "2099-01-01");
 });
 
 test("doctor reports success against a reachable endpoint", async () => {

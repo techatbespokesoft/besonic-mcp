@@ -95,6 +95,10 @@ client (stdio) -> besonic-mcp -> HTTPS POST (JSON-RPC) -> hosted Besonic MCP end
 ```
 
 - Keeps the `Mcp-Session-Id` returned by the endpoint and sends it on later requests.
+- Sends the protocol version the endpoint chose in its `initialize` result as `MCP-Protocol-Version`
+  on every later request (POST, the GET stream and the closing `DELETE`). A version the bridge does
+  not know is still used, with one warning line on stderr. If the result names no version, the
+  bridge sends `2025-06-18`.
 - Relays JSON and server-sent event responses message by message.
 - After the client sends `notifications/initialized`, opens the optional GET event stream (with the
   `Mcp-Session-Id` header when the endpoint set one) and relays server notifications and requests to

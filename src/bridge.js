@@ -3,7 +3,10 @@
 import { SSEParser } from "./sse.js";
 import { NOT_CONFIGURED } from "./config.js";
 
+// Sent in MCP-Protocol-Version when the initialize result names no version.
 const PROTOCOL_VERSION = "2025-06-18";
+// Versions the bridge knows. The server's choice is used either way; an unknown one logs a warning.
+export const KNOWN_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 // Reconnect policy for the optional GET stream: delay doubles from the base up to the cap, and the
 // bridge gives up after this many failed attempts in a row. A received event resets the count.
@@ -73,6 +76,7 @@ export class Bridge {
     this.log = log;
     this.sessionId = undefined;
     this.protocolVersion = undefined;
+    this.initId = undefined; // id of the initialize request whose result sets protocolVersion
     this.streamRetry = { ...STREAM_RETRY, ...streamRetry };
     this.retry = { ...RETRY, ...retry };
     this.wait = wait;
@@ -118,8 +122,30 @@ export class Bridge {
     }
   }
 
+  /** Write one message to the client, taking the protocol version from the initialize result. */
+  deliver(m) {
+    if (this.initId !== undefined && m && m.id === this.initId && (m.result || m.error)) {
+      this.initId = undefined;
+      if (m.result) this.useProtocolVersion(m.result.protocolVersion);
+    }
+    this.send(m);
+  }
+
+  useProtocolVersion(version) {
+    if (typeof version !== "string" || !version) {
+      this.protocolVersion = PROTOCOL_VERSION;
+      return;
+    }
+    if (!KNOWN_PROTOCOL_VERSIONS.includes(version)) {
+      this.log(`warning: endpoint answered with protocol version ${version}, which this bridge does not know; using it anyway`);
+    }
+    this.protocolVersion = version;
+  }
+
   async forward(msg) {
     const tries = isIdempotent(msg) ? this.retry.attempts : 1;
+    const initialize = msg.method === "initialize";
+    if (initialize) this.initId = msg.id;
     let delay = 0;
     for (let attempt = 1; ; attempt++) {
       if (delay) await this.wait(delay, this.closing.signal);
@@ -146,8 +172,11 @@ export class Bridge {
         const type = res.headers.get("content-type") || "";
         if (type.includes("text/event-stream")) await this.relaySSE(res);
         else this.relayJSON(await res.text());
-        if (msg.method === "initialize") this.protocolVersion = PROTOCOL_VERSION;
+        if (initialize && this.initId !== undefined) this.useProtocolVersion(undefined);
         return;
+      } catch (err) {
+        if (initialize) this.initId = undefined;
+        throw err;
       } finally {
         clearTimeout(timer);
       }
@@ -249,7 +278,7 @@ export class Bridge {
   relayJSON(text) {
     if (!text.trim()) return;
     const body = JSON.parse(text);
-    for (const m of Array.isArray(body) ? body : [body]) this.send(m);
+    for (const m of Array.isArray(body) ? body : [body]) this.deliver(m);
   }
 
   /** Relay message events from an SSE body. `onEvent` sees every event, including priming events. */
@@ -259,7 +288,7 @@ export class Bridge {
     const emit = (events) => {
       for (const ev of events) {
         onEvent(ev);
-        if (ev.event === "message" && ev.data.trim()) this.send(JSON.parse(ev.data));
+        if (ev.event === "message" && ev.data.trim()) this.deliver(JSON.parse(ev.data));
       }
     };
     for await (const chunk of res.body) emit(parser.push(decoder.decode(chunk, { stream: true })));

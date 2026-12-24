@@ -205,3 +205,59 @@ test("parseRetryAfter reads seconds and dates and rejects junk", () => {
   assert.equal(parseRetryAfter("-1", now), undefined);
   assert.equal(parseRetryAfter("soon", now), undefined);
 });
+
+// Protocol version: the one the server answers with in the initialize result goes on later requests.
+function versionBridge(protocolVersion) {
+  const out = [];
+  const logs = [];
+  const f = fakeFetch((init) => {
+    if (init.method === "GET") return new Response(null, { status: 405 });
+    if (init.method === "DELETE") return new Response(null, { status: 200 });
+    const msg = JSON.parse(init.body);
+    if (msg.id === undefined) return new Response(null, { status: 202 });
+    const result = msg.method === "initialize" ? { protocolVersion } : {};
+    return response(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }), { headers: { "mcp-session-id": "s1" } });
+  });
+  const b = new Bridge({ config, send: (m) => out.push(m), fetch: f, log: (l) => logs.push(l) });
+  return { b, f, out, logs };
+}
+
+const init = (version = "2025-06-18") =>
+  JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: version } });
+
+test("sends the protocol version the server answered with on POST, GET and DELETE", async () => {
+  const { b, f, logs } = versionBridge("2025-03-26");
+  await b.handleLine(init("2025-06-18"));
+  await b.handleLine(initialized);
+  await b.stream;
+  await b.handleLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}');
+  await b.close();
+  assert.deepEqual(f.calls.map((c) => c.init.method), ["POST", "POST", "GET", "POST", "DELETE"]);
+  assert.equal(f.calls[0].init.headers["mcp-protocol-version"], undefined);
+  for (const c of f.calls.slice(1)) assert.equal(c.init.headers["mcp-protocol-version"], "2025-03-26");
+  assert.deepEqual(logs, []);
+});
+
+test("keeps an unknown protocol version and warns once", async () => {
+  const { b, f, logs } = versionBridge("2099-01-01");
+  await b.handleLine(init());
+  await b.handleLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}');
+  await b.handleLine('{"jsonrpc":"2.0","id":3,"method":"prompts/list"}');
+  assert.equal(f.calls[1].init.headers["mcp-protocol-version"], "2099-01-01");
+  assert.equal(f.calls[2].init.headers["mcp-protocol-version"], "2099-01-01");
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /^warning: .*2099-01-01/);
+});
+
+test("takes the protocol version from an initialize result sent over SSE", async () => {
+  const f = fakeFetch((init, n) => {
+    if (n > 1) return response(JSON.stringify({ jsonrpc: "2.0", id: 2, result: {} }));
+    const note = { jsonrpc: "2.0", method: "notifications/message", params: { protocolVersion: "2024-11-05" } };
+    const reply = { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-11-25" } };
+    return response(`data: ${JSON.stringify(note)}\n\ndata: ${JSON.stringify(reply)}\n\n`, { type: "text/event-stream" });
+  });
+  const b = new Bridge({ config, send: () => {}, fetch: f });
+  await b.handleLine(init());
+  await b.handleLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}');
+  assert.equal(f.calls[1].init.headers["mcp-protocol-version"], "2025-11-25");
+});
